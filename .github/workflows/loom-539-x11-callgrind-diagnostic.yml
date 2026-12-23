@@ -1,0 +1,631 @@
+name: Loom 539 Linux X11 isolated Callgrind diagnostic
+'on':
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Run only this audited immutable public Linux X11 diagnostic (not an arena score)
+        required: true
+        type: choice
+        default: do-not-run
+        options:
+          - do-not-run
+          - run-bc850c21
+permissions: {}
+concurrency:
+  group: loom-539-fork-x11-baseline
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.repository == 'Aerennel/Loom' && github.ref == 'refs/heads/main' && github.event.repository.private == false && github.event.repository.fork == true && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.confirmation == 'run-bc850c21'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      BASE: bc850c21b6eb806edf0f5508b04b506ffd0d0900
+      TREE: 9fe35362fd8d85e5cd31d17f8bf3152a70876d23
+      PYTHONOPTIMIZE: '0'
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_PAGER: cat
+    steps:
+      - name: Verify public upstream and untouched inputs
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Aerennel/Loom && test "$GITHUB_RUN_ATTEMPT" = 1
+          echo "DIAG_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          python3 -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["full_name"]=="Aerennel/Loom" and r["private"] is False and r["fork"] is True'
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_OS" = Linux && test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
+          D=$(mktemp -d "$RUNNER_TEMP/loom539-work.XXXXXX")
+          E=$(mktemp -d "$RUNNER_TEMP/loom539-evidence.XXXXXX")
+          A=$(mktemp -d "$RUNNER_TEMP/loom539-artifact.XXXXXX")
+          S="$D/upstream"
+          printf 'D=%s\nE=%s\nA=%s\nS=%s\n' "$D" "$E" "$A" "$S" >> "$GITHUB_ENV"
+          git init -q "$S"
+          git -C "$S" fetch --no-tags --depth=1 https://github.com/TelegramMessenger/Loom.git "$BASE"
+          git -C "$S" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$S" rev-parse HEAD)" = "$BASE"
+          test "$(git -C "$S" rev-parse 'HEAD^{tree}')" = "$TREE"
+          git -C "$S" diff --exit-code HEAD --
+          test -z "$(git -C "$S" status --porcelain --untracked-files=normal)"
+          cd "$S"
+          test "$(git rev-parse HEAD:tools/arena/records.json)" = 53ad89afcd3f17a9ab7d5605b6b06978ba72a513
+          test "$(git rev-parse HEAD:Devkit/gpui/Cargo.lock)" = 07c90cb1b8a4179a148b050307347c07519bbab5
+          test "$(git rev-parse HEAD:Devkit/desktop/package.sh)" = 1ca56ea5f384a1215d7cd483b6783833e6b9d185
+          test "$(git rev-parse HEAD:Devkit/desktop/Package.swift)" = 7924e660658f97f1fc7f2663805b99c33ead55ce
+          test "$(git rev-parse HEAD:Package.swift)" = 9fee1258d8dd60c9370714c31e467f4cd5880e51
+          test "$(git rev-parse HEAD:Devkit/desktop/Sources/LoomDesktop/Bench.swift)" = 31c720fc96e2fcf8050a3df67460f56e80a2df57
+          test "$(git rev-parse HEAD:Benchmarks/LoomLayoutBench/Scenes/Scenarios/chat-selection.loom)" = 1838ac1d976927487d1054e3a91e6384eedd7d58
+          python3 - "$E/source.json" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          def git(*a): return subprocess.check_output(['git',*a]).decode().strip()
+          def sha(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+          cfg=json.loads(pathlib.Path('tools/arena/benches.json').read_text())
+          assert cfg['repository']=='TelegramMessenger/Loom' and 'chat-selection' in cfg['benches']
+          paths=sorted(set(git('ls-files','--',*cfg['fixed'],'tools/arena','Benchmarks/LoomLayoutBench/Scenes','Devkit/desktop/fixtures','Devkit/desktop/package.sh','Devkit/gpui/Cargo.lock','Devkit/gpui/rust-toolchain.toml','Devkit/gpui/Cargo.toml','Devkit/desktop/Package.swift','Package.swift','.github/workflows/xplat.yml').splitlines()))
+          assert paths and 'Devkit/desktop/Sources/LoomDesktop/Bench.swift' in paths
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({'origin':'https://github.com/TelegramMessenger/Loom.git','commit':git('rev-parse','HEAD'),'tree':git('rev-parse','HEAD^{tree}'),'paths':{p:sha(p) for p in paths}},indent=2,sort_keys=True)+'\n')
+          PY
+          { uname -a; cat /etc/os-release; lscpu; free -h; df -h "$D"; cat /proc/sys/kernel/perf_event_paranoid; } > "$E/host.txt"
+          cat "$E/host.txt"
+          printf '%s\n' '{"status":"not-reached","timed":false,"includedInArenaScores":false}' > "$E/profile-status.json"
+      - name: Install exact compiler releases and stock X11 dependencies
+        id: tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake ninja-build pkg-config python3 git curl gnupg \
+            imagemagick ffmpeg libasound2-dev libfontconfig-dev libwayland-dev \
+            libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            mesa-vulkan-drivers vulkan-tools libvulkan-dev x11-apps x11-utils xdotool xvfb xauth dbus-x11 \
+            libclang-dev libssl-dev libzstd-dev liblzma-dev zlib1g-dev libsqlite3-dev libxml2-dev \
+            libicu-dev libcurl4-openssl-dev libunwind-dev libbz2-dev libegl-dev libgl-dev valgrind
+          valgrind --version
+          valgrind --tool=callgrind --help | grep -F -- --separate-threads
+          ffmpeg -hide_banner -decoders 2>/dev/null | grep 'libvpx-vp9'
+          # Always use the pinned, signed vendor archive, including on runners with a preinstalled Swift.
+          {
+            dist=https://download.swift.org/swift-6.2.3-release/ubuntu2404/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
+            curl -fsSL --retry 3 "$dist" -o "$D/swift.tar.gz"
+            printf '%s  %s\n' 3e0b8eaf9210131a1756e6a1a9e9103bac83609a0ae604d6f2e791053f98f115 "$D/swift.tar.gz" | sha256sum --check
+            # Public Swift 6.x release certificate: https://swift.org/keys/release-key-swift-6.x.asc
+            # The 819-byte detached signature is the official $dist.sig. Pin both as data so a CDN error page cannot substitute for either input.
+            cat > "$D/swiftkeys.asc" <<'SWIFT_PUBLIC_CERT'
+          -----BEGIN PGP PUBLIC KEY BLOCK-----
+          Version: GnuPG v2
+          
+          mQINBGbolYEBEADEvoijjZaq+5hLyiOHMns6+i/1mxczO5g9ZuXANYMI5uKXNgED
+          dWoJRJV1DKwY+1f9oBdcEctD0um4LY6346p38SJOurk/zRqlEx25sAq0bbOn0epE
+          BrOkHnmgBp+C5gWgrk+gKGjOXw63m2ipKp5joxP7QI7iplb7LRHnqOWqVFPF6c+A
+          y5zq7/FFfECwHYdkS3IV8uYG0qPmKDYoJgqCbySGzbHTiawFt8OJS5xYqzhXrClh
+          KMJf6orq8gNF4eBwa6FkyJFyPf/s8mbW3wREirL9DFinurMK68pUA7SDxLsegGgt
+          2PVse5o+1TVcKTDTCV0v5gmiQyXIUzvB87GaJLVIEIwYb08jtSBMvVLdVIpWv6RJ
+          bi7za2LvfaCBcpSAbqCtoq/lk9NYrXs8uiENxW0srIWoKoe6Gfvz0XvJEjJPIMNH
+          cy/42Nt3kgn6V3lHTioTPhxyEJ8AZ+s7yIeVR5fYuxdlVwe6zhiwvGtjWLmjTZBY
+          RbXayDV3ekNL3rEQ4qhXrvcmW0/v7n+vzf6a7Wog6R4pHr67BafM3v9M6jpu4Lqk
+          mLyXU/lX1+VTzKz7vDCz8CXafYUP8wFYGGW73xzd6Kho8vya1E4WNg+UPnYcu2SV
+          TkQe50I2Ik95QEAEdG3DJrLiGuLwH170KgeMYpWffNLtUNH1oCkh1lj8jQARAQAB
+          tEVTd2lmdCA2LnggUmVsZWFzZSBTaWduaW5nIEtleSA8c3dpZnQtaW5mcmFzdHJ1
+          Y3R1cmVAZm9ydW1zLnN3aWZ0Lm9yZz6JAj0EEwEKACcCGwMFCwkIBwMFFQoJCAsF
+          FgIDAQACHgECF4AFAmrNIFkFCQem8dgACgkQ74CoZrR6mB+5/BAAv7iRehWjYmlY
+          JZF9R9rjSn0/FZ8eBh+b/mIRKxoVNibC8nbeMgk4qAJmi4cf26UJUWf8bLZczdJs
+          h7JNY/cKkNJre8lNkgsuPAB2VB5e8ngU+ztuXk7phPn0yYqJ/RjBj7uNPs65mfZ1
+          woPQr2Xpc+8OYSRN02Z8JXpGr0+gC/sgXBaJ7boouFkD23XQnytEI50a3fMMXGM6
+          ZM1J3Ie+Oe8qTio+Yv0WhzC2iW+h7B+PChDEeGgQka5a4SrXhl4s2KfWp2Vz2Cyo
+          NhpKFqeBL1D4WGzh75WCOTeRtc49DMbQiZ+Hvkyvo0JlhRwMTCxGkbpYszN21D2T
+          0n1jnSgtJeDJn4pd941BUWaeLobWRiwYcI5rIoIU/B1W/FnQuKk6k/sxKBw3lu4g
+          2yjk6LJHYn8FEaRFlTcS9Bva6XKkZOx4x4BIib8VV1xzc9QB5cKUgbT79GNYizo9
+          9wUhG7zdnDqEXR0Dmf6urv73p1IhB3eUHU6ElDc2bOzjvW4qMpgBxNvuM1L6DgTU
+          0frM0KbvTBr7CIEQC3X1dhWAN3R6YznQMgWTnyklUaKDU7qhwQcJckxMKPfUiN5a
+          XlX0bFS0mbvHblw2TOu48B5E4+q0zbjPUIVwvuWr8YIi0J1Vg6jqL+bREJPi+pRk
+          YO9KptLnHDj0DU2RLeF8ZAE4g4x/16s=
+          =mTXl
+          -----END PGP PUBLIC KEY BLOCK-----
+          SWIFT_PUBLIC_CERT
+            cat > "$D/swift.sig" <<'SWIFT_RELEASE_SIGNATURE'
+          -----BEGIN PGP SIGNATURE-----
+          Version: GnuPG v2
+          
+          iQIcBAABCgAGBQJpO0k8AAoJEO+AqGa0epgfi3EP/3RY0xY/YrfbBjtK1v8c0piE
+          ECDCSx3631QLc9IAayHS35DpRTHpKD+ZmPiJMp8iNJg3TeWQVTe1OINXh3fL2A/M
+          knmA7T81BvUpAabULUhfXIF7jM/JTBEyo6M1CKyhFNnkZ8WcG1ivWypq+KOoT9kB
+          t0M8D/1MYMTHD88pt1LKbG97ienD5RnDPviUV/qujFhYnuu0YiZYDrJikuCRPVBW
+          w94PmzEVXfcCfnfcSo+rSc0soZ+Z00X3eQWTuaTaaD4wQV1OOLeAOupYkIerBhCW
+          U9Wsg/Xg83AD1k+J64FVpsksaOWf+MzqJQowTjs0x8mKsQrkved9fmoZQenT08Fv
+          FgNrXNj/jZUzOgQevXpsj4+U9Fv0Pn4Ml5kRavf/yNFnJBlracyRJleQJTa/GG+x
+          qEhw6qwrmvnnizrGCOso8jUsZZBL63p0oGuAOuDjfjwBB0smrOEmgAZ2iefm/JTz
+          pG/SWD4sLWu/4AH+bRKqzagAyIC7B/kDXEqH2JFKq2thBcHhZBq99pWENMHjsP0N
+          +QNXEuaocNt/6J+1uTUl9ASu+ni9gSqMqHx+Ikc63tyq8++RfwiU79iqQn305fUR
+          QWAendQ9/aBXza3y8+wFqZFOKu7FXhEThRi1ox/xWchsyoJk1VUKKKNDMxaaGbQa
+          dvldy+wzQ4zPB8FVT+S+
+          =rAyZ
+          -----END PGP SIGNATURE-----
+          SWIFT_RELEASE_SIGNATURE
+            printf '%s  %s\n' 2ada84351b77be3a832bfb612c64cf3e22399c933645c490bab1f9fe18f3c229 "$D/swiftkeys.asc" 3f68f255a8a4165c8f2b1d0131d1295b027011eff271850274790c516ae96b61 "$D/swift.sig" | sha256sum --check
+            wc -c "$D/swiftkeys.asc" "$D/swift.sig"
+            mkdir -m 700 "$D/gpg"
+            GNUPGHOME="$D/gpg" gpg --batch --no-autostart --with-colons --fingerprint --show-keys "$D/swiftkeys.asc" >"$D/swift-key-info.txt"
+            awk -F: -v now="$(date +%s)" '$1=="pub" {p++; if ($5!="EF80A866B47A981F" || $2~/[redi]/ || $6>now || $7<=now) bad=1} $1=="fpr" {f++; if ($10!="52BB7E3DE28A71BE22EC05FFEF80A866B47A981F") bad=1} $1=="sec" || $1=="ssb" {bad=1} END {exit !(p==1 && f==1 && !bad)}' "$D/swift-key-info.txt"
+            GNUPGHOME="$D/gpg" gpg --batch --yes --dearmor -o "$D/swiftkeys.gpg" "$D/swiftkeys.asc"
+            if ! GNUPGHOME="$D/gpg" gpg --no-autostart --no-auto-key-retrieve --batch --no-default-keyring --keyring "$D/swiftkeys.gpg" --status-fd 1 --verify "$D/swift.sig" "$D/swift.tar.gz" >"$D/swift-signature.txt" 2>&1; then cat "$D/swift-signature.txt"; exit 1; fi
+            grep -F '[GNUPG:] GOODSIG EF80A866B47A981F ' "$D/swift-signature.txt"
+            grep -F '[GNUPG:] VALIDSIG 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F ' "$D/swift-signature.txt"
+            if grep -Eq '^\[GNUPG:\] (BADSIG|ERRSIG|REVKEYSIG|EXPSIG|EXPKEYSIG|KEYEXPIRED|SIGEXPIRED|NO_PUBKEY)( |$)' "$D/swift-signature.txt"; then echo 'Swift release signature or signer is not valid'; exit 1; fi
+            mkdir "$D/swift"
+            tar --extract --gzip --file "$D/swift.tar.gz" --directory "$D/swift" --strip-components=1
+            rm -- "$D/swift.tar.gz"
+            export PATH="$D/swift/usr/bin:$PATH"
+            echo "$D/swift/usr/bin" >> "$GITHUB_PATH"
+          }
+          cd "$S/Devkit/gpui"
+          grep -Fx 'channel = "1.100.0"' rust-toolchain.toml
+          rustup toolchain install 1.100.0 --profile minimal
+          swift --version | grep -Fx 'Swift version 6.2.3 (swift-6.2.3-RELEASE)'
+          rustc -Vv | grep -Fx 'commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a'
+          cargo --version | grep '^cargo 1\.100\.0 '
+          { swift --version; which swift; rustc -Vv; cargo --version; git --version; pkg-config --version; pkg-config --modversion fontconfig; clang --version; dpkg-query -W xvfb mesa-vulkan-drivers vulkan-tools valgrind; valgrind --version; df -h "$D"; } | tee "$E/toolchain.txt"
+      - name: Preflight exact parser and Callgrind on a benign threaded fixture
+        id: profile_preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$D/diagnostic.py" <<'PY'
+          import collections, hashlib, json, math, os, pathlib, re, signal, subprocess, sys, time
+          P=pathlib.Path
+          S,E,D=(P(os.environ[k]) for k in ('S','E','D'))
+          BIN=S/'Devkit/desktop/dist/LoomDesktop/LoomDesktop'
+          MODE=sys.argv[1] if len(sys.argv)>1 else 'loom'
+          assert MODE in ('parser-preflight','loom') and len(sys.argv)<=2
+          PROFILE=D/('preflight-profiles' if MODE=='parser-preflight' else 'profiles')
+          PROFILE.mkdir()
+          LOG_STEM='preflight-valgrind' if MODE=='parser-preflight' else 'valgrind'
+          SCENE='chat-selection'
+          FRAMES=120
+          SCOPE='entire LoomDesktop process including startup, 30 warm-up, 120 scripted, 20 settle and subsequent settled-memory frames. All collected threads. No measured-interval claim.'
+          if MODE=='loom':
+              assert BIN.is_file() and os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY') and not os.environ.get('LOOM_DESKTOP')
+          def write(name,value):
+              (E/name).write_text(json.dumps(value,indent=2,sort_keys=True,allow_nan=False)+'\n')
+          def finite(x): return type(x) in (int,float) and math.isfinite(x)
+          def read_report(p):
+              x=json.loads(p.read_bytes(),parse_constant=lambda k: (_ for _ in ()).throw(ValueError(k)))
+              assert x['scenario']==SCENE and type(x['frames']) is int and x['frames']==FRAMES
+              assert type(x['painted']) is int and x['painted']==FRAMES
+              assert isinstance(x['frameMs'],list) and len(x['frameMs'])==FRAMES
+              assert all(finite(v) and v>=0 for v in x['frameMs']) and sum(x['frameMs'])>0
+              assert all(finite(x[k]) and x[k]>0 for k in ('wallMs','processMs','peakMegabytes'))
+              z=x['settled']
+              assert finite(z['peakMegabytes']) and z['peakMegabytes']>0 and finite(z['grownMegabytes']) and z['grownMegabytes']>=0
+              return x
+          def sha(p):
+              h=hashlib.sha256()
+              with p.open('rb') as f:
+                  for data in iter(lambda:f.read(1024*1024),b''): h.update(data)
+              return h.hexdigest()
+          def safe(s):
+              s=str(s).replace(str(S)+'/', '').replace(str(D)+'/', '<work>/')
+              clean=''.join(c for c in s if c.isprintable())
+              return clean[:800]+(' [truncated]' if len(clean)>800 else '')
+          def obj(s):
+              return safe(s) if '/' not in s else safe(P(s).name)
+          def group_alive(pid):
+              try: os.killpg(pid,0);return True
+              except ProcessLookupError: return False
+          def stop(proc):
+              proc.poll()
+              if not group_alive(proc.pid): return False
+              try: os.killpg(proc.pid,signal.SIGTERM)
+              except ProcessLookupError: pass
+              deadline=time.monotonic()+30
+              while group_alive(proc.pid) and time.monotonic()<deadline-3:
+                  proc.poll();time.sleep(.05)
+              if group_alive(proc.pid):
+                  try: os.killpg(proc.pid,signal.SIGKILL)
+                  except ProcessLookupError: pass
+              proc.wait(timeout=max(0,deadline-time.monotonic()))
+              return True
+          def run(args,label,budget,gui=True):
+              begin=time.monotonic()
+              deadline=begin+budget
+              info=None; reason=None; timed_out=False; cleaned=False
+              with (D/(label+'.log')).open('wb') as log:
+                  p=subprocess.Popen(args,cwd=S,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                  def observed(args):
+                      remaining=deadline-time.monotonic()
+                      if remaining<=0: raise subprocess.TimeoutExpired(args,0)
+                      return subprocess.run(args,capture_output=True,text=True,timeout=min(3,remaining))
+                  try:
+                      while gui and info is None and p.poll() is None and time.monotonic()<deadline:
+                          q=observed(['xdotool','search','--onlyvisible','--name','^chat-selection$'])
+                          for wid in q.stdout.splitlines():
+                              if not wid.isdigit() or p.poll() is not None: continue
+                              x=observed(['xwininfo','-id',wid])
+                              if x.returncode or 'IsViewable' not in x.stdout or '"chat-selection"' not in x.stdout: continue
+                              owner=observed(['xprop','-id',wid,'_NET_WM_PID'])
+                              if owner.returncode==0 and re.search(r'_NET_WM_PID\(CARDINAL\)\s*=\s*'+str(p.pid)+r'\s*$',owner.stdout) and p.poll() is None:
+                                  info=x.stdout+owner.stdout;break
+                          if info is None: time.sleep(min(.5,max(0,deadline-time.monotonic())))
+                      if p.poll() is None: p.wait(timeout=max(0,deadline-time.monotonic()))
+                      if time.monotonic()>deadline: timed_out=True
+                  except subprocess.TimeoutExpired:
+                      if time.monotonic()>=deadline: timed_out=True
+                      else: reason='X11 observer timed out before process deadline'
+                  except OSError as ex: reason=type(ex).__name__
+                  finally:
+                      cleaned=stop(p)
+              if info:
+                  with (E/'display.txt').open('a') as f:
+                      f.write('\nVerified real viewable X11 window ('+label+') and owner PID:\n'+info)
+              status={'label':label,'exit':p.returncode,'pid':p.pid,'wallSecondsIncludingCleanup':round(time.monotonic()-begin,3),
+                      'timeoutSeconds':budget,'timedOut':timed_out,'visibleWindow':info is not None,'terminatedRemainingOwnGroup':cleaned,
+                      'includedInArenaScores':False}
+              if reason: status['observerError']=reason
+              return status
+          
+          def parse_trace(path):
+              header={}
+              self_cost=collections.Counter();source_cost=collections.Counter()
+              edges=collections.defaultdict(lambda:[0,0])
+              context={'ob':'???','fl':'???','active':'???','fn':'???'}
+              target={};pending=None;positions=None;on_body=False
+              with path.open(encoding='utf-8',errors='strict') as stream:
+                  for raw in stream:
+                      line=raw.strip()
+                      if not line or line.startswith('#'): continue
+                      if re.match(r'^(?:ob|fl|fi|fe|fn|cob|cfl|cfi|cfn)=',line):
+                          key,value=line.split('=',1)
+                          assert pending is None
+                          assert not re.match(r'^\(\d+\)(?: |$)',value),'Unexpected compressed names'
+                          if key=='fl': context['fl']=context['active']=value
+                          elif key in ('fi','fe'): context['active']=value
+                          elif key in ('ob','fn'): context[key]=value
+                          else: target['cfi' if key=='cfl' else key]=value
+                          on_body=True;continue
+                      if line.startswith('calls='):
+                          assert pending is None and 'cfn' in target
+                          count=line[len('calls='):].split()[0]
+                          assert count.isdigit()
+                          pending=int(count);on_body=True;continue
+                      if line.startswith(('jump=','jcnd=')): raise ValueError('Unexpected jump collection')
+                      if re.match(r'^[a-zA-Z][a-zA-Z0-9 _-]*:',line):
+                          key,value=line.split(':',1)
+                          if key in ('pid','part','thread','summary','totals','positions','events'):
+                              assert key not in header,'Multiple profile parts or duplicate header'
+                              header[key]=value.strip()
+                          if key=='positions': positions=header[key].split()
+                          continue
+                      a=line.split()
+                      assert on_body and positions and header.get('events')=='Ir'
+                      assert len(a) in (len(positions),len(positions)+1)
+                      assert all(re.fullmatch(r'(?:\*|[+-]?(?:\d+|0x[0-9a-fA-F]+))',x) for x in a[:len(positions)])
+                      value=int(a[-1]) if len(a)>len(positions) else 0
+                      assert value>=0
+                      caller=(context['ob'],context['fl'],context['fn'])
+                      if pending is not None:
+                          callee=(target.get('cob',context['ob']),target.get('cfi',context['active']),target['cfn'])
+                          entry=edges[(*caller,context['active'],*callee)]
+                          entry[0]+=pending;entry[1]+=value
+                          pending=None;target={}
+                      else:
+                          assert not target,'Detached callee position'
+                          self_cost[caller]+=value
+                          source_cost[(context['ob'],context['active'])]+=value
+              assert pending is None and not target
+              assert header.get('events')=='Ir' and positions==['line'], 'Invalid Ir line profile'
+              assert all(k in header for k in ('pid','part','thread','summary','totals')), 'Incomplete thread trace'
+              r={k:int(header[k]) for k in ('pid','part','thread','summary','totals')}
+              attributed=sum(self_cost.values())
+              assert attributed==sum(source_cost.values())==r['totals'] and r['summary']>=attributed,('Unreconciled self-cost',attributed,r['totals'],r['summary'])
+              return r,self_cost,source_cost,edges
+          def path_name(p):
+              p=str(p)
+              if p.startswith(str(S)+'/'): return safe(p)
+              if p.startswith(('Sources/','Devkit/','Benchmarks/')): return safe(p)
+              return obj(p)
+          def targeted_source(f):
+              return f.endswith(('Sources/LoomCoreAnimation/Timing.swift','Devkit/desktop/Sources/LoomDesktop/Animations.swift'))
+          def targeted_function(n):
+              return 'LoomAnimationTiming' in n or ('LoomDesktop' in n and ('Animations' in n or 'Track' in n))
+          def names(keys):
+              raw=sorted(set(keys))
+              if not raw: return {}
+              try:
+                  out=subprocess.run(['swift-demangle','--compact'],input='\n'.join(raw)+'\n',capture_output=True,text=True,timeout=10,check=True).stdout.splitlines()
+                  return dict(zip(raw,out)) if len(raw)==len(out) else {}
+              except (OSError,subprocess.SubprocessError): return {}
+          def top(costs,limit,denominator,thread_denominator=None,demangled=None):
+              rows=[]
+              for (o,f,n),v in costs.most_common(limit):
+                  r={'object':obj(o),'source':path_name(f),'function':safe(n),'selfIr':v,'shareOfAllDumpedIr':round(v/denominator,8) if denominator else 0.0}
+                  if thread_denominator is not None: r['shareOfThreadDumpedIr']=round(v/thread_denominator,8) if thread_denominator else 0.0
+                  if demangled and n in demangled: r['demangled']=safe(demangled[n])
+                  rows.append(r)
+              return rows
+          def edge_rows(edges,limit,denominator,thread_denominator=None,demangled=None):
+              rows=[]
+              for (o,f,n,active,co,cf,cn),a in sorted(edges.items(),key=lambda v:v[1][1],reverse=True)[:limit]:
+                  row={'callerObject':obj(o),'callerSource':path_name(f),'callerEffectiveSource':path_name(active),'caller':safe(n),
+                       'calleeObject':obj(co),'calleeSource':path_name(cf),'callee':safe(cn),'calls':a[0],'inclusiveIrOnEdge':a[1],
+                       'shareOfAllDumpedIr':round(a[1]/denominator,8) if denominator else 0.0}
+                  if thread_denominator is not None: row['shareOfThreadDumpedIr']=round(a[1]/thread_denominator,8) if thread_denominator else 0.0
+                  if demangled:
+                      if n in demangled: row['callerDemangled']=safe(demangled[n])
+                      if cn in demangled: row['calleeDemangled']=safe(demangled[cn])
+                  rows.append(row)
+              return rows
+          def report_profile(pid,retain=True):
+              files=sorted(PROFILE.iterdir())
+              assert files and len(files)<=513, 'Missing or too many profile parts'
+              assert all(p.is_file() and not p.is_symlink() and p.stat().st_size<=268_435_456 for p in files)
+              assert sum(p.stat().st_size for p in files)<=1_073_741_824,'Profile size exceeds diagnostic analysis cap'
+              log_path=D/f'{LOG_STEM}.{pid}.log'
+              assert log_path.is_file() and len(list(D.glob(LOG_STEM+'.*.log')))==1, 'Unexpected Valgrind process log'
+              log=log_path.read_text(encoding='utf-8',errors='replace')
+              collected=re.findall(r'^=='+str(pid)+r'==\s+Collected\s*:\s*([0-9][0-9, ]*)\s*$',log,re.M)
+              irefs=re.findall(r'^=='+str(pid)+r'==\s+I\s+refs\s*:\s*([0-9][0-9, ]*)\s*$',log,re.M)
+              assert len(collected)==len(irefs)==1, 'Missing or ambiguous process totals'
+              decode=lambda n:int(n.replace(',','').replace(' ',''))
+              total=decode(collected[0])
+              assert total==decode(irefs[0]) and total>0,'Valgrind Collected and I refs disagree'
+              aggregate=collections.Counter();sources=collections.Counter();calls=collections.defaultdict(lambda:[0,0])
+              parts=[];threads={};placeholder=None
+              for p in files:
+                  if p.name==f'callgrind.{pid}':
+                      assert p.stat().st_size==0, 'Unexpected positive aggregate file in separate-thread mode'
+                      placeholder={'file':p.name,'bytes':0,'sha256':sha(p)}
+                      continue
+                  m=re.fullmatch(r'callgrind\.'+str(pid)+r'-(\d+)',p.name)
+                  assert m and p.stat().st_size>0, 'Unexpected/empty thread trace or other PID'
+                  r,self_cost,source_cost,edges=parse_trace(p)
+                  assert r['pid']==pid and r['thread']==int(m[1]) and r['part']==1 and r['thread']>0
+                  assert r['thread'] not in threads,'Duplicate thread'
+                  parts.append({**r,'file':p.name,'bytes':p.stat().st_size,'sha256':sha(p)})
+                  threads[r['thread']]={'summaryIr':r['summary'],'selfIr':r['totals'],'costs':self_cost,'sources':source_cost,'edges':edges}
+                  aggregate.update(self_cost);sources.update(source_cost)
+                  for edge,(count,cost) in edges.items():
+                      entry=calls[edge];entry[0]+=count;entry[1]+=cost
+              assert 1 in threads and sum(t['selfIr'] for t in threads.values())==total,'Dumped thread totals cannot be reconciled to Valgrind process Ir'
+              self_total=sum(aggregate.values());summary_total=sum(t['summaryIr'] for t in threads.values())
+              assert self_total==sum(sources.values())==total and summary_total>=total
+              gap=summary_total-total
+              if not retain:
+                  matches=[(k,a) for k,a in calls.items() if k[6].startswith('compute') and (k[2]=='main' or k[2]=='worker')]
+                  assert len(threads)>=3 and sum(a[0] for k,a in matches)==3,'Threaded synthetic fixture call graph did not reconcile'
+                  assert all(k[0]==k[4] for k,a in matches),'Local compute call resolved to wrong object'
+                  return {'processDumpedIr':total,'threadSummaryIr':summary_total,'summaryGapIr':gap,'threadCount':len(threads),
+                          'fixtureComputeCalls':sum(a[0] for k,a in matches),'parts':parts,'emptyPlaceholder':placeholder}
+              by_object=collections.Counter()
+              for (o,f,n),v in aggregate.items(): by_object[o]+=v
+              hints=collections.Counter({k:v for k,v in aggregate.items() if targeted_source(k[1]) or targeted_function(k[2])})
+              hint_edges={k:v for k,v in calls.items() if targeted_source(k[1]) or targeted_source(k[3]) or targeted_source(k[5]) or targeted_function(k[2]) or targeted_function(k[6])}
+              demangled=names([k[2] for k in hints]+[n for k in hint_edges for n in (k[2],k[6])])
+              rows=[];thread_targets=[]
+              detailed={i for i,t in sorted(threads.items(),key=lambda v:v[1]['selfIr'],reverse=True)[:15]}|{1}
+              for i,t in sorted(threads.items()):
+                  td=t['selfIr']
+                  rows.append({'thread':i,'mainThreadId':i==1,'summaryIr':t['summaryIr'],'dumpedIr':td,'shareOfAllDumpedIr':round(td/total,8),
+                               'topExclusive':top(t['costs'],10,total,td) if i in detailed else [],
+                               'topExclusiveOmitted':i not in detailed})
+                  h=collections.Counter({k:v for k,v in t['costs'].items() if targeted_source(k[1]) or targeted_function(k[2])})
+                  hs=[{'object':obj(o),'effectiveSource':path_name(f),'selfIr':v} for (o,f),v in t['sources'].items() if targeted_source(f)]
+                  he={k:v for k,v in t['edges'].items() if targeted_source(k[1]) or targeted_source(k[3]) or targeted_source(k[5]) or targeted_function(k[2]) or targeted_function(k[6])}
+                  if hs or h or he:
+                      show=i==1 or len(thread_targets)<8
+                      thread_targets.append({'thread':i,'threadDumpedIr':td,'effectiveSourceSelf':hs,'matchingFunctionSelfIr':sum(h.values()),
+                                             'matchingInclusiveEdgeCount':len(he),'detailOmitted':not show,
+                                             'topMatchingFunctions':top(h,20,total,td,demangled) if show else [],
+                                             'topMatchingInclusiveEdges':edge_rows(he,20,total,td,demangled) if show else []})
+              write('profile-totals.json',{'scope':SCOPE,'event':'Ir (simulated instruction references, NOT CPU time)',
+                     'processDumpedIr':total,'valgrindCollected':total,'valgrindIRefs':total,'sumThreadSummaryIr':summary_total,
+                     'sumExclusiveIr':self_total,'summaryGapIr':gap,'threadParts':parts,'threads':rows,'emptyPlaceholder':placeholder,
+                     'allThreadDumpedTotalsReconciled':True,'summariesMatchDumpedIr':gap==0})
+              write('profile-exclusive.json',{'scope':SCOPE,'processDumpedIr':total,'exclusiveIr':self_total,
+                  'topObjects':[{'object':obj(o),'selfIr':v,'shareOfAllDumpedIr':round(v/total,8)} for o,v in by_object.most_common(100)],
+                  'topFunctions':top(aggregate,200,total),'functionSourceMeansEnclosingFunctionFile':'Effective inline-source costs are separately recorded for target source files.',
+                  'topFunctionsAreTruncated':len(aggregate)>200})
+              write('profile-callers.json',{'scope':SCOPE,'processDumpedIr':total,
+                     'warning':'Edge cost is inclusive of its callee path; edges are not mutually exclusive. Do NOT total percentages or treat as exclusive self costs.',
+                     'directCallEdges':edge_rows(calls,200,total),'edgesAreTruncated':len(calls)>200})
+              write('profile-timing-targets.json',{'scope':SCOPE,'processDumpedIr':total,
+                     'warning':'Matching sources and symbols are not uniquely expensive timing solves; missing symbol/source attribution is not zero cost. Inclusive edges overlap.',
+                     'targetAttribution':'present' if hints or hint_edges or thread_targets else 'symbol/source unavailable',
+                     'demangledAvailable':bool(demangled),'globalMatchingFunctions':top(hints,100,total,demangled=demangled),
+                     'globalMatchingInclusiveEdges':edge_rows(hint_edges,100,total,demangled=demangled),
+                     'effectiveSourceSelf':[{'object':obj(o),'effectiveSource':path_name(f),'selfIr':v,'shareOfAllDumpedIr':round(v/total,8)} for (o,f),v in sources.items() if targeted_source(f)],
+                     'threadsWithMatchedAttribution':thread_targets})
+              return {'processDumpedIr':total,'threadCount':len(threads),'summaryGapIr':gap}
+          def valgrind_args(program):
+              return ['valgrind','--tool=callgrind','--cache-sim=no','--branch-sim=no','--collect-systime=no',
+                      '--collect-jumps=no','--separate-threads=yes','--trace-children=no','--vgdb=no',
+                      '--compress-strings=no','--compress-pos=no','--dump-line=yes','--dump-instr=no',
+                      '--callgrind-out-file='+str(PROFILE/'callgrind.%p'),'--log-file='+str(D/(LOG_STEM+'.%p.log')),*program]
+          def parser_preflight():
+              result={'status':'not-reached','purpose':'synthetic C pthread profile-parser preflight; no Loom run or score'}
+              try:
+                  cc=D/'profile-fixture.c'
+                  cc.write_text("""#include <pthread.h>
+          #include <stdint.h>
+          static pthread_barrier_t ready;
+          struct Work { uint32_t seed; uint32_t result; };
+          __attribute__((noinline)) static uint32_t compute(uint32_t n) { for (uint32_t i=0;i<100000;i++) n=n*1664525u+1013904223u; return n; }
+          static void *worker(void *input) { struct Work *w=input; pthread_barrier_wait(&ready); w->result=compute(w->seed); return 0; }
+          int main(void) { struct Work a={1,0},b={2,0},c={7,0}; pthread_t t,u;
+          if (pthread_barrier_init(&ready,0,3) || pthread_create(&t,0,worker,&a) || pthread_create(&u,0,worker,&b)) return 2;
+          pthread_barrier_wait(&ready); c.result=compute(c.seed);
+          if (pthread_join(t,0)||pthread_join(u,0)||pthread_barrier_destroy(&ready)) return 3;
+          return (a.result^b.result^c.result)==0xffffffffu; }
+          """)
+                  program=D/'profile-fixture'
+                  subprocess.run(['cc','-O2','-g','-pthread',str(cc),'-o',str(program)],check=True,timeout=20)
+                  mini=run(valgrind_args([str(program)]),'parser-preflight',60,gui=False)
+                  result['child']=mini
+                  assert mini['exit']==0 and not mini['timedOut'] and 'observerError' not in mini
+                  result.update(report_profile(mini['pid'],retain=False))
+                  assert result['summaryGapIr']==0,'Synthetic fixture attribution gap'
+                  result['status']='passed'
+              except (OSError,ValueError,KeyError,RuntimeError,AssertionError,subprocess.SubprocessError) as ex:
+                  result.update(status='failed',reason=safe(str(ex)) or type(ex).__name__)
+                  raise
+              finally: write('parser-preflight.json',result)
+          if MODE=='parser-preflight':
+              parser_preflight()
+              sys.exit(0)
+          
+          status={'status':'not-reached','timed':False,'includedInArenaScores':False,'source':os.environ['BASE'],'scope':SCOPE,'limitations':'Valgrind translates and serializes execution, can alter CPU feature discovery or scheduling, and full-run Ir includes long settled-memory phase. Not a hardware metric or measured-phase or arena-score proxy.'}
+          try:
+              native=E/'native-120.json'
+              native_args=[str(BIN),'--bench',SCENE,'--frames',str(FRAMES),'--json',str(native)]
+              n=run(native_args,'native',180)
+              write('native-status.json',n)
+              assert n['exit']==0 and not n['timedOut'] and n['visibleWindow'] and 'observerError' not in n,'Native validation failed'
+              read_report(native)
+              elapsed=int(time.time())-int(os.environ['DIAG_JOB_STARTED'])
+              status['elapsedBeforeProfileSeconds']=elapsed
+              if not 0<=elapsed<=3420:
+                  status.update(status='time-budget-insufficient',reason='Build/stock validation used more than 57 minutes of the 75-minute job.')
+                  raise RuntimeError(status['reason'])
+              raw=E/'callgrind-120.json'
+              args=valgrind_args([str(BIN),'--bench',SCENE,'--frames',str(FRAMES),'--json',str(raw)])
+              status['flags']=[v for v in args[1:args.index(str(BIN))] if not v.startswith(('--log-file=','--callgrind-out-file='))]
+              status['version']=subprocess.check_output(['valgrind','--version'],text=True,timeout=5).strip()
+              g=run(args,'callgrind',720)
+              status['child']=g
+              write('profile-status.json',status)
+              if g['timedOut'] or g['exit']!=0 or not g['visibleWindow'] or 'observerError' in g:
+                  status.update(status='profile-unavailable',reason='Callgrind did not finish a valid native X11 run.')
+                  raise RuntimeError(status['reason'])
+              read_report(raw)
+              left=4320-(time.time()-int(os.environ['DIAG_JOB_STARTED']))
+              if left<=0: raise TimeoutError('Insufficient parsing time before the 72-minute evidence deadline')
+              def analysis_deadline(signum,frame): raise TimeoutError('Profile parsing exceeded the 72-minute evidence deadline')
+              old_handler=signal.signal(signal.SIGALRM,analysis_deadline)
+              signal.setitimer(signal.ITIMER_REAL,left)
+              try: profile=report_profile(g['pid'])
+              finally:
+                  signal.setitimer(signal.ITIMER_REAL,0)
+                  signal.signal(signal.SIGALRM,old_handler)
+              status.update(profile)
+              if profile['summaryGapIr']!=0:
+                  status.update(status='captured-with-attribution-gap',reason='Thread summaries exceed reconciled dumped self Ir; not a complete whole-process attribution.')
+                  raise RuntimeError(status['reason'])
+              status['status']='captured'
+          except (OSError,ValueError,KeyError,RuntimeError,AssertionError,subprocess.SubprocessError) as ex:
+              if status['status']=='not-reached': status['status']='invalid-or-unavailable'
+              status.setdefault('reason',safe(str(ex)) or type(ex).__name__)
+              raise
+          finally:
+              write('profile-status.json',status)
+              print(json.dumps(status,indent=2))
+          PY
+          python3 "$D/diagnostic.py" parser-preflight
+      - name: Build real unmodified capture-enabled Release bundle
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$S"
+          unset LOOM_DESKTOP WAYLAND_DISPLAY LOOM_HOST_LIBRARY LOOM_HOST_CAPTURE LOOM_SWIFT_FLAGS LOOM_PLATFORM_SERVICES
+          export CARGO_TARGET_DIR="$D/cargo-target"
+          seconds=$SECONDS
+          set +e
+          Devkit/desktop/package.sh 2>&1 | tee "$D/release-build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          tail -n 100 "$D/release-build.log"
+          printf '{"compileExit":%d,"seconds":%d,"command":"Devkit/desktop/package.sh","configuration":"Release; capture enabled; Cargo --locked"}\n' "$rc" "$((SECONDS-seconds))" > "$E/build-status.json"
+          test "$rc" -eq 0
+          test -x Devkit/desktop/dist/LoomDesktop/LoomDesktop
+          test -s Devkit/desktop/dist/LoomDesktop/libloom_gpui.so
+          sha256sum Devkit/desktop/dist/LoomDesktop/LoomDesktop Devkit/desktop/dist/LoomDesktop/libloom_gpui.so | tee "$E/binary-sha256.txt"
+          ldd Devkit/desktop/dist/LoomDesktop/LoomDesktop | tee "$D/ldd.txt"
+          if grep -F 'not found' "$D/ldd.txt"; then exit 1; fi
+          git diff --exit-code HEAD --
+          df -h "$D"
+      - name: Validate one stock 120-frame X11 run and collect separate whole-process Callgrind
+        id: measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset LOOM_DESKTOP WAYLAND_DISPLAY LOOM_HOST_CAPTURE ARENA_HOME ARENA_SANDBOX
+          export XDG_RUNTIME_DIR="$D/xdg-runtime" XDG_SESSION_TYPE=x11
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          ICD=$(dpkg-query -L mesa-vulkan-drivers | grep -E '/(lvp_icd.x86_64|lvp_icd)\.json$')
+          test -f "$ICD"
+          export VK_DRIVER_FILES="$ICD"
+          cat > "$D/display-and-diagnose.sh" <<'SH'
+          set -euo pipefail
+          test -n "$DISPLAY"; test -z "$(printenv WAYLAND_DISPLAY || true)"
+          { echo "DISPLAY=$DISPLAY XDG_SESSION_TYPE=$XDG_SESSION_TYPE WAYLAND_DISPLAY=<unset> VK_DRIVER_FILES=$VK_DRIVER_FILES"; cat "$VK_DRIVER_FILES"; xdpyinfo; vulkaninfo --summary; } >"$E/display.txt" 2>&1
+          grep -Ei 'deviceType +.*PHYSICAL_DEVICE_TYPE_CPU' "$E/display.txt"
+          grep -Ei 'deviceName +.*(llvmpipe|lavapipe)' "$E/display.txt"
+          python3 "$D/diagnostic.py"
+          SH
+          cd "$S"
+          set +e
+          dbus-run-session -- xvfb-run -a -e "$D/xvfb.log" -s '-screen 0 1280x1024x24 -nolisten tcp' bash "$D/display-and-diagnose.sh"
+          rc=$?
+          set -e
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          sha256sum --check "$E/binary-sha256.txt"
+          python3 - "$E/source.json" "$E/immutable-after.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))
+          for p,d in m['paths'].items():
+              if hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()!=d: raise SystemExit('Changed immutable input: '+p)
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({'commit':m['commit'],'tree':m['tree'],'allRecordedSourceHashesMatch':True,'gitDiffClean':True,'releaseBinariesMatch':True},indent=2)+'\n')
+          PY
+          test "$rc" -eq 0
+      - name: Seal only known text and JSON evidence
+        id: seal
+        if: always() && env.E != ''
+        shell: bash
+        env:
+          SOURCE_STATE: ${{ steps.source.outcome }}
+          TOOL_STATE: ${{ steps.tools.outcome }}
+          PREFLIGHT_STATE: ${{ steps.profile_preflight.outcome }}
+          BUILD_STATE: ${{ steps.build.outcome }}
+          MEASURE_STATE: ${{ steps.measure.outcome }}
+        run: |
+          set -euo pipefail
+          test -d "$E" && test -d "$A"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,shutil,stat
+          P=pathlib.Path; E,A=(P(os.environ[k]) for k in ('E','A'))
+          expected=['source.json','host.txt','toolchain.txt','parser-preflight.json','build-status.json','binary-sha256.txt','display.txt','native-120.json','native-status.json','callgrind-120.json','profile-status.json','profile-totals.json','profile-exclusive.json','profile-callers.json','profile-timing-targets.json','immutable-after.json']
+          assert not list(A.iterdir())
+          for name in expected:
+              p=E/name
+              if p.exists():
+                  t=p.lstat()
+                  if not stat.S_ISREG(t.st_mode) or t.st_size>2_000_000: raise RuntimeError('invalid report: '+name)
+                  p.read_text(encoding='utf-8')
+                  if name.endswith('.json'): json.loads(p.read_bytes(),parse_constant=lambda k: (_ for _ in ()).throw(ValueError(k)))
+                  shutil.copyfile(p,A/name)
+          missing=[n for n in expected if not (A/n).is_file()]
+          status={k:os.environ[k] for k in ('SOURCE_STATE','TOOL_STATE','PREFLIGHT_STATE','BUILD_STATE','MEASURE_STATE')}
+          complete=not missing and all(v=='success' for v in status.values())
+          (A/'completion.json').write_text(json.dumps({'commit':os.environ['BASE'],'repository':'TelegramMessenger/Loom','runId':os.environ['GITHUB_RUN_ID'],'workflowCommit':os.environ['GITHUB_SHA'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'stepOutcomes':status,'expectedDataFiles':expected,'missing':missing,'diagnosticComplete':complete,'includedInArenaScores':False},indent=2)+'\n')
+          rows=sorted(A.iterdir(),key=lambda p:p.name)
+          (A/'manifest.sha256').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in rows))
+          print((A/'completion.json').read_text())
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('sealed=true\n')
+          if not complete: raise SystemExit('Incomplete diagnostic; partial text evidence retained, not a pass')
+          PY
+      - name: Retain text and JSON receipts on this fork only
+        if: always() && steps.seal.outputs.sealed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loom-539-x11-callgrind-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.A }}/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
