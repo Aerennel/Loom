@@ -1,0 +1,344 @@
+name: Loom 539 Linux X11 immutable baseline
+'on':
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Run only the audited immutable public Linux X11 baseline
+        required: true
+        type: choice
+        default: do-not-run
+        options:
+          - do-not-run
+          - run-f651dd9
+permissions: {}
+concurrency:
+  group: loom-539-fork-x11-baseline
+  cancel-in-progress: false
+jobs:
+  baseline:
+    if: github.repository == 'Aerennel/Loom' && github.ref == 'refs/heads/main' && github.event.repository.private == false && github.event.repository.fork == true && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.confirmation == 'run-f651dd9'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASE: f651dd9ff8aaec69485d0ec0fe18dad049a82cfb
+      TREE: 8e806d236337193d9eb7b8e0436caae0aebf64ff
+      PYTHONOPTIMIZE: '0'
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_PAGER: cat
+    steps:
+      - name: Verify public upstream and untouched inputs
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Aerennel/Loom && test "$GITHUB_RUN_ATTEMPT" = 1
+          python3 -c 'import json,os; r=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["repository"]; assert r["full_name"]=="Aerennel/Loom" and r["private"] is False and r["fork"] is True'
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_OS" = Linux && test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu && test "$VERSION_ID" = 24.04
+          D=$(mktemp -d "$RUNNER_TEMP/loom539-work.XXXXXX")
+          E=$(mktemp -d "$RUNNER_TEMP/loom539-evidence.XXXXXX")
+          A=$(mktemp -d "$RUNNER_TEMP/loom539-artifact.XXXXXX")
+          S="$D/upstream"
+          printf 'D=%s\nE=%s\nA=%s\nS=%s\n' "$D" "$E" "$A" "$S" >> "$GITHUB_ENV"
+          git init -q "$S"
+          git -C "$S" fetch --no-tags --depth=1 https://github.com/TelegramMessenger/Loom.git "$BASE"
+          git -C "$S" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$S" rev-parse HEAD)" = "$BASE"
+          test "$(git -C "$S" rev-parse 'HEAD^{tree}')" = "$TREE"
+          git -C "$S" diff --exit-code HEAD --
+          test -z "$(git -C "$S" status --porcelain --untracked-files=normal)"
+          cd "$S"
+          printf '%s  %s\n' '8dc47009a97bac3e89e15e5e11557d27ff0d56c3bf17d5085db33de8c7af54e3' tools/arena/records.json 'b0d34af8e1f1f931c2af422296f8c6fb00dd42a0cb372153d318c79cae28e120' Devkit/gpui/Cargo.lock | sha256sum --check
+          python3 - "$E/source.json" <<'PY'
+          import hashlib,json,pathlib,subprocess,sys
+          def git(*a): return subprocess.check_output(['git',*a]).decode().strip()
+          def sha(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+          cfg=json.loads(pathlib.Path('tools/arena/benches.json').read_text())
+          assert cfg['repository']=='TelegramMessenger/Loom' and 'chat-selection' in cfg['benches']
+          paths=sorted(set(git('ls-files','--',*cfg['fixed'],'tools/arena','Benchmarks/LoomLayoutBench/Scenes','Devkit/desktop/fixtures','Devkit/desktop/package.sh','Devkit/gpui/Cargo.lock','Devkit/gpui/rust-toolchain.toml','.github/workflows/xplat.yml').splitlines()))
+          assert paths and 'Devkit/desktop/Sources/LoomDesktop/Bench.swift' in paths
+          pathlib.Path(sys.argv[1]).write_text(json.dumps({'origin':'https://github.com/TelegramMessenger/Loom.git','commit':git('rev-parse','HEAD'),'tree':git('rev-parse','HEAD^{tree}'),'paths':{p:sha(p) for p in paths}},indent=2,sort_keys=True)+'\n')
+          PY
+          { uname -a; cat /etc/os-release; lscpu; free -h; df -h "$D"; cat /proc/sys/kernel/perf_event_paranoid; } > "$E/host.txt"
+          cat "$E/host.txt"
+          printf '%s\n' 'NOT ATTEMPTED (optional; not a timed score).' > "$E/profile-report.txt"
+          printf '%s\n' '{"status":"not-reached","timed":false}' > "$E/profile-status.json"
+      - name: Install exact compiler releases and stock X11 dependencies
+        id: tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake ninja-build pkg-config python3 git curl gnupg \
+            imagemagick ffmpeg libasound2-dev libfontconfig-dev libwayland-dev \
+            libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            mesa-vulkan-drivers vulkan-tools libvulkan-dev x11-apps x11-utils xdotool xvfb xauth dbus-x11 \
+            libclang-dev libssl-dev libzstd-dev liblzma-dev zlib1g-dev libsqlite3-dev libxml2-dev \
+            libicu-dev libcurl4-openssl-dev libunwind-dev libbz2-dev libegl-dev libgl-dev linux-tools-common
+          if apt-cache show "linux-tools-$(uname -r)" >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" || echo 'Exact optional perf tool package unavailable; no benchmark check was skipped.'
+          fi
+          ffmpeg -hide_banner -decoders 2>/dev/null | grep 'libvpx-vp9'
+          if ! command -v swift >/dev/null || ! swift --version | grep -Fxq 'Swift version 6.2.3 (swift-6.2.3-RELEASE)'; then
+            dist=https://download.swift.org/swift-6.2.3-release/ubuntu2404/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
+            curl -fsSL --retry 3 "$dist" -o "$D/swift.tar.gz"
+            printf '%s  %s\n' 3e0b8eaf9210131a1756e6a1a9e9103bac83609a0ae604d6f2e791053f98f115 "$D/swift.tar.gz" | sha256sum --check
+            curl -fsSL --retry 3 "$dist.sig" -o "$D/swift.sig"
+            curl -fsSL --retry 3 https://www.swift.org/keys/all-keys.asc -o "$D/swiftkeys.asc"
+            gpg --batch --yes --dearmor -o "$D/swiftkeys.gpg" "$D/swiftkeys.asc"
+            mkdir -m 700 "$D/gpg"
+            GNUPGHOME="$D/gpg" gpg --no-autostart --batch --no-default-keyring --keyring "$D/swiftkeys.gpg" --status-fd 1 --verify "$D/swift.sig" "$D/swift.tar.gz" >"$D/swift-signature.txt" 2>&1
+            grep -F '[GNUPG:] VALIDSIG 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F ' "$D/swift-signature.txt"
+            mkdir "$D/swift"
+            tar --extract --gzip --file "$D/swift.tar.gz" --directory "$D/swift" --strip-components=1
+            rm -- "$D/swift.tar.gz"
+            export PATH="$D/swift/usr/bin:$PATH"
+            echo "$D/swift/usr/bin" >> "$GITHUB_PATH"
+          fi
+          cd "$S/Devkit/gpui"
+          grep -Fx 'channel = "1.100.0"' rust-toolchain.toml
+          rustup toolchain install 1.100.0 --profile minimal
+          swift --version | grep -Fx 'Swift version 6.2.3 (swift-6.2.3-RELEASE)'
+          rustc -Vv | grep -Fx 'commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a'
+          cargo --version | grep '^cargo 1\.100\.0 '
+          { swift --version; which swift; rustc -Vv; cargo --version; git --version; pkg-config --version; pkg-config --modversion fontconfig; clang --version; dpkg-query -W xvfb mesa-vulkan-drivers vulkan-tools; df -h "$D"; } | tee "$E/toolchain.txt"
+      - name: Build real unmodified capture-enabled Release bundle
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$S"
+          unset LOOM_DESKTOP WAYLAND_DISPLAY LOOM_HOST_LIBRARY LOOM_HOST_CAPTURE LOOM_SWIFT_FLAGS LOOM_PLATFORM_SERVICES
+          export CARGO_TARGET_DIR="$D/cargo-target"
+          seconds=$SECONDS
+          set +e
+          Devkit/desktop/package.sh 2>&1 | tee "$D/release-build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          tail -n 100 "$D/release-build.log"
+          printf '{"compileExit":%d,"seconds":%d,"command":"Devkit/desktop/package.sh","configuration":"Release; capture enabled; Cargo --locked"}\n' "$rc" "$((SECONDS-seconds))" > "$E/build-status.json"
+          test "$rc" -eq 0
+          test -x Devkit/desktop/dist/LoomDesktop/LoomDesktop
+          test -s Devkit/desktop/dist/LoomDesktop/libloom_gpui.so
+          sha256sum Devkit/desktop/dist/LoomDesktop/LoomDesktop Devkit/desktop/dist/LoomDesktop/libloom_gpui.so | tee "$E/binary-sha256.txt"
+          ldd Devkit/desktop/dist/LoomDesktop/LoomDesktop | tee "$D/ldd.txt"
+          if grep -F 'not found' "$D/ldd.txt"; then exit 1; fi
+          git diff --exit-code HEAD --
+          df -h "$D"
+      - name: Verify live X11 and collect original raw samples serially
+        id: measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset LOOM_DESKTOP WAYLAND_DISPLAY LOOM_HOST_CAPTURE ARENA_HOME ARENA_SANDBOX
+          export XDG_RUNTIME_DIR="$D/xdg-runtime" XDG_SESSION_TYPE=x11
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          ICD=$(dpkg-query -L mesa-vulkan-drivers | grep -E '/(lvp_icd.x86_64|lvp_icd)\.json$')
+          test -f "$ICD"
+          export VK_DRIVER_FILES="$ICD"
+          cat > "$D/measure.py" <<'PY'
+          import ctypes, json, math, os, pathlib, select, signal, statistics, struct, subprocess, time
+          P=pathlib.Path
+          S,E,D=(P(os.environ[k]) for k in ('S','E','D'))
+          program=S/'Devkit/desktop/dist/LoomDesktop/LoomDesktop'
+          assert program.is_file() and os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY') and not os.environ.get('LOOM_DESKTOP')
+          def read(p): return json.loads(p.read_bytes(),parse_constant=lambda k: (_ for _ in ()).throw(ValueError(k)))
+          def write(p,x): p.write_text(json.dumps(x,indent=2,sort_keys=True,allow_nan=False)+'\n')
+          def finite(x): return type(x) in (float,int) and math.isfinite(x)
+          def check(path):
+              x=read(path); assert x['scenario']=='chat-selection' and type(x['frames']) is int and x['frames']==240 and type(x['painted']) is int and 0<x['painted']<=240, (path,x.get('scenario'),x.get('frames'),x.get('painted'))
+              assert type(x['frameMs']) is list and len(x['frameMs'])==240 and all(finite(n) and n>=0 for n in x['frameMs']) and sum(x['frameMs'])>0
+              assert all(finite(x[k]) and x[k]>0 for k in ('wallMs','processMs','peakMegabytes'))
+              assert isinstance(x.get('system'),str) and x['system']
+              z=x['settled']; assert finite(z['peakMegabytes']) and z['peakMegabytes']>0 and finite(z['grownMegabytes']) and z['grownMegabytes']>=0
+              return x
+          def wait(proc,seconds):
+              try: return proc.wait(timeout=seconds)
+              except subprocess.TimeoutExpired:
+                  os.killpg(proc.pid,signal.SIGKILL); proc.wait(); raise
+          def window(proc):
+              for _ in range(160):
+                  if proc.poll() is not None: break
+                  q=subprocess.run(['xdotool','search','--onlyvisible','--name','^chat-selection$'],capture_output=True,text=True)
+                  for wid in q.stdout.splitlines():
+                      if wid.isdigit():
+                          p=subprocess.run(['xwininfo','-id',wid],capture_output=True,text=True)
+                          if p.returncode==0 and 'IsViewable' in p.stdout and '"chat-selection"' in p.stdout:
+                              return wid,p.stdout
+                  time.sleep(.25)
+              raise RuntimeError('No real viewable chat-selection X11 window observed')
+          raw=E/'raw-direct.json'
+          with (D/'direct-native.log').open('wb') as log:
+              p=subprocess.Popen([str(program),'--bench','chat-selection','--json',str(raw)],cwd=S,start_new_session=True,stdout=log,stderr=subprocess.STDOUT)
+              try:
+                  wid,info=window(p)
+                  with (E/'display.txt').open('a') as f:
+                      f.write('\nVerified live native window:\n'+info)
+                      subprocess.run(['xprop','-id',wid,'WM_NAME','_NET_WM_NAME','_NET_WM_PID','WM_CLASS'],stdout=f,stderr=subprocess.STDOUT,check=True)
+                  rc=wait(p,240)
+              finally:
+                  if p.poll() is None: os.killpg(p.pid,signal.SIGKILL); p.wait()
+              write(E/'direct-status.json',{'exit':p.returncode,'observedWindow':wid,'binary':str(program.relative_to(S)),'command':['--bench','chat-selection','--json','raw-direct.json']})
+              if rc!=0: raise RuntimeError(f'Native direct exit {rc}; '+(D/'direct-native.log').read_text(errors='replace')[-600:])
+          check(raw)
+          # Read-only inotify observer. Only acts on directory creation / completed out.json.
+          # Source, native binary, command, process environment and measured intervals are not instrumented.
+          # Each authoritative timing pass is launched by upstream tools/arena/arena, not by this observer.
+          arena_tmp=D/'arena-tmp'; arena_tmp.mkdir()
+          libc=ctypes.CDLL(None,use_errno=True)
+          fd=libc.inotify_init1(os.O_CLOEXEC|os.O_NONBLOCK)
+          if fd<0: raise OSError(ctypes.get_errno(),'inotify_init1')
+          watches={}
+          CREATE,MOVED_TO,CLOSE_WRITE,ISDIR=0x100,0x80,0x08,0x40000000
+          def watch(d):
+              wd=libc.inotify_add_watch(fd,os.fsencode(d),CREATE|MOVED_TO|CLOSE_WRITE)
+              if wd<0: raise OSError(ctypes.get_errno(),'inotify_add_watch')
+              watches[wd]=d
+          watch(arena_tmp)
+          captured=[]
+          def drain():
+              while True:
+                  try: d=os.read(fd,65536)
+                  except BlockingIOError: return
+                  i=0
+                  while i<len(d):
+                      wd,mask,cookie,n=struct.unpack_from('=iIII',d,i); i+=16
+                      name=os.fsdecode(d[i:i+n].rstrip(b'\0')); i+=n
+                      if mask&0x4000: raise RuntimeError('inotify overflow; refusing incomplete raw data')
+                      if not name or wd not in watches: continue
+                      path=watches[wd]/name
+                      if mask&ISDIR and mask&(CREATE|MOVED_TO) and path.is_dir(): watch(path)
+                      elif name=='out.json' and mask&(CLOSE_WRITE|MOVED_TO):
+                          if not path.is_file(): raise RuntimeError('Native raw report disappeared before capture')
+                          dest=E/f'raw-arena-{len(captured)+1:02}.json'
+                          dest.write_bytes(path.read_bytes()); captured.append(dest)
+          load_before=os.getloadavg()
+          cmd=[str(S/'tools/arena/arena'),'run','chat-selection','--backend','desktop','--runs','5','--json',str(E/'arena.json')]
+          env=dict(os.environ,TMPDIR=str(arena_tmp))
+          with (D/'arena-console.txt').open('wb') as log:
+              p=subprocess.Popen(cmd,cwd=S,env=env,start_new_session=True,stdout=log,stderr=subprocess.STDOUT)
+              try:
+                  end=time.monotonic()+900
+                  while p.poll() is None:
+                      if time.monotonic()>end: raise TimeoutError('official arena exceeded 900s')
+                      if select.select([fd],[],[],.5)[0]: drain()
+                  drain()
+                  rc=p.wait()
+              finally:
+                  if p.poll() is None: os.killpg(p.pid,signal.SIGKILL); p.wait()
+                  os.close(fd)
+          if rc or len(captured)!=5: raise RuntimeError(f'arena exit={rc} actual native reports captured={len(captured)}, expected 5; '+(D/'arena-console.txt').read_text(errors='replace')[-600:])
+          samples=[check(p) for p in captured]
+          painted=[check(raw)['painted']]+[r['painted'] for r in samples]
+          spread=max(painted)-min(painted); limit=max(2,math.ceil(max(painted)*.10))
+          assert spread<=limit, ('inconclusive local evidence: materially different actual painted work between identical binaries',painted,limit)
+          a=read(E/'arena.json')
+          assert a['schema']==1 and a['repository']=='TelegramMessenger/Loom' and a['commit']==os.environ['BASE'] and a['platform']=='linux-x11' and set(a['benches'])=={'chat-selection'}
+          b=a['benches']['chat-selection']; assert b['failed']=={} and not b.get('unread') and not b.get('busy')
+          t=b['tracks']
+          def p95(s): return sorted(s)[math.ceil(len(s)*.95)-1]
+          roundtime=[round(r['processMs']/240,4) for r in samples]; tail=[round(p95(r['frameMs']),4) for r in samples]
+          assert t['time']['batches']==[roundtime] and t['time']['p95']==[tail]
+          assert t['memory']['batches']==[[round(r['peakMegabytes'],1) for r in samples]]
+          assert t['settled-memory']['batches']==[[round(r['settled']['peakMegabytes'],1) for r in samples]]
+          assert b['growth']==[round(r['settled']['grownMegabytes'],1) for r in samples]
+          result={'purpose':'cold-built local evidence on hosted x86_64 software GPU, not reference score or change claim','commit':a['commit'],'actualVisibleWindow':wid,'directExit':0,'officialHarnessExit':rc,'noiseGuard':'Stock arena default; --quiet was not requested. No simultaneous benchmark or build in this job; hosted background noise is not excluded.','guestLoadAverageBefore':load_before,'guestLoadAverageAfter':os.getloadavg(),'rawReportsFromOfficialPasses':len(samples),'officialReturnsPerNativeChild':'upstream reader does not export individual child exit statuses; validated post-response JSON, aggregate equality and one independent real-process exit','timeMsPerFrame':roundtime,'p95LayoutPaintMsPerPass':tail,'paintedPerPass':[r['painted'] for r in samples],'paintedComparability':{'directPlusMeasured':painted,'spread':spread,'limit':limit,'policy':'local evidence integrity only: 2 callbacks or 10% of maximum, whichever is larger; not an upstream award rule'},'framesPerPass':[r['frames'] for r in samples],'rssPeakMBPerPass':[r['peakMegabytes'] for r in samples],'timeMedian':statistics.median(roundtime),'allOriginalTrackAggregatesMatched':True,'settling':'Real upstream code collects before finishing past SettledMemory.frames=600; raw schema emits peak/growth, not individual samples; no count inferred from JSON.','limits':'Only baseline chat-selection/X11 was run. No before/after, other-scene, day/night, regression tests or upstream reference-host claim.'}
+          write(E/'checks.json',result)
+          print(json.dumps(result,indent=2))
+          PY
+          cat > "$D/profile.py" <<'PY'
+          import json,os,pathlib,signal,subprocess
+          P=pathlib.Path; D,E,S=(P(os.environ[k]) for k in ('D','E','S'))
+          prog=S/'Devkit/desktop/dist/LoomDesktop/LoomDesktop'
+          r={'status':'unavailable','timed':False,'includedInArenaScores':False}
+          try:
+              v=subprocess.run(['perf','--version'],capture_output=True,text=True,timeout=8)
+              q=subprocess.run(['perf','stat','-e','cpu-clock:u','--','true'],capture_output=True,text=True,timeout=8)
+              if v.returncode or q.returncode: raise RuntimeError((v.stderr+q.stderr+q.stdout)[-500:])
+              args=['perf','record','-q','-F','49','-e','cpu-clock:u','--call-graph','dwarf,4096','-o',str(D/'perf.data'),'--',str(prog),'--bench','chat-selection','--json',str(D/'profile-scene.json')]
+              p=subprocess.Popen(args,cwd=S,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)
+              try: _, err=p.communicate(timeout=150)
+              except subprocess.TimeoutExpired:
+                  os.killpg(p.pid,signal.SIGKILL); p.communicate(); raise
+              if p.returncode: raise RuntimeError(f'perf record exit={p.returncode}: '+err[-500:])
+              x=json.loads((D/'profile-scene.json').read_text()); assert x['scenario']=='chat-selection' and x['frames']==240 and x['painted']>0 and len(x['frameMs'])==240
+              p=subprocess.run(['perf','report','--stdio','--no-children','--sort','comm,dso,symbol','--percent-limit','0.5','-i',str(D/'perf.data')],capture_output=True,text=True,timeout=40)
+              if p.returncode or not p.stdout.strip(): raise RuntimeError(f'perf report exit={p.returncode}: '+p.stderr[-300:])
+              (E/'profile-report.txt').write_text('SEPARATE PROFILING RUN. Includes startup, warm-up, measured frames and settling; not isolated to those 240 frames and not a score.\n'+p.stdout[:400000])
+              r.update(status='captured',frequencyHz=49,event='cpu-clock:u',callgraph='dwarf,4096',scope='own child whole process',frames=x['frames'],painted=x['painted'],version=v.stdout.strip())
+          except (OSError,ValueError,RuntimeError,AssertionError,subprocess.TimeoutExpired) as e:
+              r['reason']=str(e)[:750] or type(e).__name__
+              (E/'profile-report.txt').write_text('Optional profile unavailable: '+r['reason']+'\n')
+          (E/'profile-status.json').write_text(json.dumps(r,indent=2)+'\n')
+          print(json.dumps(r))
+          PY
+          cat > "$D/display-and-measure.sh" <<'SH'
+          set -euo pipefail
+          test -n "$DISPLAY"; test -z "$(printenv WAYLAND_DISPLAY || true)"
+          { echo "DISPLAY=$DISPLAY XDG_SESSION_TYPE=$XDG_SESSION_TYPE WAYLAND_DISPLAY=<unset> VK_DRIVER_FILES=$VK_DRIVER_FILES"; cat "$VK_DRIVER_FILES"; xdpyinfo; vulkaninfo --summary; } >"$E/display.txt" 2>&1
+          grep -Ei 'deviceType +.*PHYSICAL_DEVICE_TYPE_CPU' "$E/display.txt"
+          grep -Ei 'deviceName +.*(llvmpipe|lavapipe)' "$E/display.txt"
+          python3 "$D/measure.py"
+          python3 "$D/profile.py"
+          SH
+          cd "$S"
+          dbus-run-session -- xvfb-run -a -e "$D/xvfb.log" -s '-screen 0 1280x1024x24 -nolisten tcp' bash "$D/display-and-measure.sh"
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$BASE"
+          python3 - "$E/source.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          m=json.load(open(sys.argv[1]))
+          for p,d in m['paths'].items():
+              if hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()!=d: raise SystemExit('Changed immutable input: '+p)
+          print('Verified all pre-recorded source hashes after the benchmark.')
+          PY
+      - name: Seal only known text and JSON evidence
+        id: seal
+        if: always() && env.E != ''
+        shell: bash
+        env:
+          SOURCE_STATE: ${{ steps.source.outcome }}
+          TOOL_STATE: ${{ steps.tools.outcome }}
+          BUILD_STATE: ${{ steps.build.outcome }}
+          MEASURE_STATE: ${{ steps.measure.outcome }}
+        run: |
+          set -euo pipefail
+          test -d "$E" && test -d "$A"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,shutil,stat
+          P=pathlib.Path; E,A=(P(os.environ[k]) for k in ('E','A'))
+          expected=['source.json','host.txt','toolchain.txt','build-status.json','binary-sha256.txt','display.txt','raw-direct.json','direct-status.json','arena.json','checks.json','profile-status.json','profile-report.txt',*(f'raw-arena-{i:02}.json' for i in range(1,6))]
+          assert not list(A.iterdir())
+          for name in expected:
+              p=E/name
+              if p.exists():
+                  t=p.lstat()
+                  if not stat.S_ISREG(t.st_mode) or t.st_size>2_000_000: raise RuntimeError('invalid report: '+name)
+                  p.read_text(encoding='utf-8')
+                  if name.endswith('.json'): json.loads(p.read_bytes(),parse_constant=lambda k: (_ for _ in ()).throw(ValueError(k)))
+                  shutil.copyfile(p,A/name)
+          missing=[n for n in expected if not (A/n).is_file()]
+          status={k:os.environ[k] for k in ('SOURCE_STATE','TOOL_STATE','BUILD_STATE','MEASURE_STATE')}
+          complete=not missing and all(v=='success' for v in status.values())
+          (A/'completion.json').write_text(json.dumps({'commit':os.environ['BASE'],'repository':'TelegramMessenger/Loom','runId':os.environ['GITHUB_RUN_ID'],'workflowCommit':os.environ['GITHUB_SHA'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'stepOutcomes':status,'expectedDataFiles':expected,'missing':missing,'baselineComplete':complete,'profileIsOptional':True},indent=2)+'\n')
+          rows=sorted(A.iterdir(),key=lambda p:p.name)
+          (A/'manifest.sha256').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in rows))
+          print((A/'completion.json').read_text())
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('sealed=true\n')
+          if not complete: raise SystemExit('Incomplete baseline; partial text evidence retained, not a pass')
+          PY
+      - name: Retain text and JSON receipts on this fork only
+        if: always() && steps.seal.outputs.sealed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loom-539-x11-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.A }}/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
