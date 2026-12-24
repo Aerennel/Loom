@@ -146,7 +146,7 @@ jobs:
         mkdir -p "$engine"
         test -z "$(ls -A "$engine")"
         git -C "$engine" init -q
-        git -C "$engine" fetch -q --no-tags "$S" HEAD
+        git -C "$engine" fetch -q --update-shallow --no-tags "$S" HEAD
         git -C "$engine" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
         test "$(git -C "$engine" rev-parse HEAD)" = "$BASE"
         test "$(git -C "$engine" rev-parse 'HEAD^{tree}')" = "$TREE"
